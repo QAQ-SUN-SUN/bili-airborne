@@ -1,7 +1,7 @@
 #!name=空降助手 · 魔改版
 #!desc=接入 BilibiliSponsorBlock（bsbsb.top）社区片段：哈希前缀查询保护隐私，多类别可选，本地缓存，推送片段时间表，并在进度条上标出可点击跳转的片段。使用前请把 Sparkle 等插件自带的「空降助手」关掉。
 #!author=魔改自 kokoryh/Sparkle 的思路
-#!version=1.3.1
+#!version=1.3.2
 #!system=iOS
 
 [Argument]
@@ -28,4 +28,4 @@ http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.com
 http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.community\.service\.dm\.v1\.DM\/DmSegMobile$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·空降弹幕, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
 [MITM]
-hostname = grpc.biliapi.net, app.bilibili.com
+hostname = grpc.biliapi.net, app.bilibili.com, -raw.githubusercontent.com

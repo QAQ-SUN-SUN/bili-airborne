@@ -8,13 +8,12 @@
  */
 'use strict';
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const TAG = '[空降助手]';
 const STORE_CACHE = 'bili_airborne_cache_v1';
 const STORE_PENDING = 'bili_airborne_pending_v1';
 const STORE_NOTIFIED = 'bili_airborne_notified_v1';
 const STORE_PENDING_DM = 'bili_airborne_pending_dm_v1';
-const STORE_CHRONOS = 'bili_airborne_chronos_v1';
 const CACHE_MAX_ENTRIES = 120;
 const PENDING_MAX_AGE_MS = 20 * 1000;
 const NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;
@@ -808,8 +807,12 @@ function injectLegacy(replyFields, segments, duration) {
 
 const CHRONOS_SIGNED_FROM_VERSION = 91700000;
 const CHRONOS_BASE_URL = 'https://raw.githubusercontent.com/kokoryh/chronos/refs/heads/master/';
-// 原版 Chronos 包 md5 → 改过的包 md5。只替换已知版本：换进去不匹配的包会让整个弹幕层加载失败
+// 原版 Chronos 包 md5 → 改过的包 md5；不认识的 md5 按客户端类型取默认包（与 Sparkle 一致）
+// 注意：App 会从 raw.githubusercontent.com 下载这个包，该域名不能被 MITM，否则弹幕层加载失败
 const CHRONOS_MD5_MAP = {
+    universal: '106d21a147f49e9d4ef86e2e8523474f',
+    hd2: 'e5a968f1a5055bbe5c12e67b100a6dcb',
+    inter: '8c3feda2e92bf60e8a7aeade1a231586',
     '5bca6725b04c018358e69be749f0ee11': '106d21a147f49e9d4ef86e2e8523474f', // universal 3.11.0
     '45b564f5ba1fdd3746406937059addd8': 'e5a968f1a5055bbe5c12e67b100a6dcb', // hd 3.8.20
     '325e7073ffc6fb5263682fecdcd1058f': '932002070dc1b51241198a074d2279fc', // hd 2.7.4
@@ -847,20 +850,18 @@ function chronosString(fields, no) {
     return out;
 }
 
-/**
- * 替换 ViewProgressReply 里的 chronos。
- * 返回 { fields, from, to }；没有 chronos 返回 null；原版 md5 不认识时返回 { unknown: md5 }，不做替换
- */
-function patchChronos(replyFields) {
+/** 替换 ViewProgressReply 里的 chronos；返回 { fields, from, to, fallback }，没有 chronos 返回 null */
+function patchChronos(replyFields, variant) {
     const raw = pbGetBytes(replyFields, 2);
     if (!raw) return null;
     const chronos = pbDecode(raw);
     const from = chronosString(chronos, 1);
-    const md5 = Object.prototype.hasOwnProperty.call(CHRONOS_MD5_MAP, from) ? CHRONOS_MD5_MAP[from] : '';
-    if (!md5) return { unknown: from };
+    const has = k => Object.prototype.hasOwnProperty.call(CHRONOS_MD5_MAP, k);
+    const fallback = !has(from);
+    const md5 = !fallback ? CHRONOS_MD5_MAP[from] : has(variant) ? CHRONOS_MD5_MAP[variant] : CHRONOS_MD5_MAP.universal;
     const kept = chronos.filter(f => f.no !== 1 && f.no !== 2 && f.no !== 3);
     const newChronos = [pbBytesField(1, utf8Encode(md5)), pbBytesField(2, utf8Encode(CHRONOS_BASE_URL + md5 + '.zip'))].concat(kept);
-    return { fields: pbReplace(replyFields, 2, [pbBytesField(2, pbEncode(newChronos))]), from, to: md5 };
+    return { fields: pbReplace(replyFields, 2, [pbBytesField(2, pbEncode(newChronos))]), from, to: md5, fallback };
 }
 
 /** DmSegMobileReq{pid(1), oid(2), type(3), segment_index(4)} */
@@ -949,11 +950,6 @@ function onDmResponse(cfg) {
         }
     }
     if (req && req.type !== 1) return done({});
-    const chronos = readJSON(STORE_CHRONOS, null);
-    if (chronos && chronos.ok === false) {
-        debug('Chronos 未替换，不插入空降弹幕');
-        return done({});
-    }
     const entry = loadPending(STORE_PENDING_DM, req, DM_PENDING_MAX_AGE_MS);
     if (!entry || !entry.segments || !entry.segments.length) return done({});
     const elems = buildAirborneDanmaku(entry.segments, req ? req.segment : 0);
@@ -1059,23 +1055,11 @@ function onResponse(cfg, url) {
     let fields = pbDecode(grpcUnframe(body));
     let changed = false;
     if (wantChronos) {
-        const patched = patchChronos(fields);
-        if (patched) writeJSON(STORE_CHRONOS, { ok: patched.unknown === undefined, t: Date.now() });
-        if (patched && patched.unknown !== undefined) {
-            log('Chronos 版本未知，未替换，自动跳过不可用', client.variant, client.build, patched.unknown);
-            if (cfg.debug) {
-                const key = 'chronos:' + patched.unknown;
-                const notified = readJSON(STORE_NOTIFIED, {});
-                if (!notified[key] || Date.now() - notified[key].t > NOTIFY_COOLDOWN_MS) {
-                    notify('空降助手 · 调试', 'Chronos 版本未知，未替换', `bili-${client.variant}/${client.build}\nmd5: ${patched.unknown}`);
-                    notified[key] = { t: Date.now() };
-                    writeJSON(STORE_NOTIFIED, pruneMap(notified, 100));
-                }
-            }
-        } else if (patched) {
+        const patched = patchChronos(fields, client.variant);
+        if (patched) {
             fields = patched.fields;
             changed = true;
-            debug('已替换 Chronos', client.variant, client.build, patched.from, '→', patched.to);
+            debug('已替换 Chronos', client.variant, client.build, patched.from, '→', patched.to, patched.fallback ? '（默认包）' : '');
         }
     }
     if (pending) {

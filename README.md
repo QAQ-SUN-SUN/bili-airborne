@@ -28,6 +28,8 @@
 
 客户端版本从 User-Agent（如 `bili-universal/91601100`）读取，build 号小于 `91700000` 才会处理，否则这两步什么都不改。
 
+App 会直接从 `raw.githubusercontent.com` 下载改过的 Chronos 包，这个域名被 MITM 时下载失败，整个弹幕层都不显示。插件的 MITM 列表已带上 `-raw.githubusercontent.com` 排除它；如果弹幕仍然消失，检查是否有其他插件或全局设置对它做了 MITM。
+
 协议字段：
 
 - viewunite：`ViewProgressReply.video_guide(1) → VideoGuide.video_point(2) → VideoViewPoint{points(1), point_permanent(3)}`
