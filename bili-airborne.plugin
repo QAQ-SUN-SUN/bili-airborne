@@ -1,7 +1,7 @@
 #!name=空降助手 · 魔改版
 #!desc=接入 BilibiliSponsorBlock（bsbsb.top）社区片段：哈希前缀查询保护隐私，多类别可选，本地缓存，推送片段时间表，并在进度条上标出可点击跳转的片段。使用前请把 Sparkle 等插件自带的「空降助手」关掉。
 #!author=魔改自 kokoryh/Sparkle 的思路
-#!version=1.0.0
+#!version=1.1.0
 #!system=iOS
 
 [Argument]
@@ -12,15 +12,20 @@ sbMarker = switch,true,tag=进度条标记,desc=在进度条看点里标出片�
 sbServer = input,"https://www.bsbsb.top",tag=服务器地址,desc=任何兼容 SponsorBlock API 的实例，不要带 /api
 sbCacheTTL = input,"60",tag=缓存时长（分钟）,desc=同一视频在这段时间内不重复查询，0 表示不缓存
 sbDebug = switch,false,tag=调试模式,desc=没有片段、查询失败时也推送通知，并输出详细日志，用于排查插件是否生效
+sbAutoSkip = switch,false,tag=实验：自动跳过,desc=借用番剧「跳过片头片尾」让播放器自动跳过片段。需在哔哩哔哩设置里打开自动跳过片头片尾。会把视频伪装成番剧播放，可能影响历史记录、画质选择等，出问题请关闭
 sbPolicy = input,"DIRECT",tag=查询策略,desc=访问 bsbsb.top 所用的策略名；直连不稳定时可以改成你的代理策略组名
 
 [Rule]
 DOMAIN-SUFFIX,bsbsb.top,{sbPolicy}
 
 [Script]
-http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·查询, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug}]
+http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·查询, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
-http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·标记, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug}]
+http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·标记, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+
+http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.playerunite\.v1\.Player\/PlayViewUnite$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·自动跳过查询, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+
+http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.playerunite\.v1\.Player\/PlayViewUnite$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·自动跳过, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
 [MITM]
 hostname = grpc.biliapi.net, app.bilibili.com

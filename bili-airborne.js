@@ -3,15 +3,17 @@
  * 在哔哩哔哩 iOS 客户端中接入 BilibiliSponsorBlock（bsbsb.top）社区片段数据：
  *   - 请求阶段：拦截 ViewProgress，按 BV 号 SHA-256 前缀查询片段（不发送明文 BV 号），带本地缓存，可推送通知
  *   - 响应阶段：把片段写入进度条看点（VideoPoint），可点击跳转
+ *   - 实验：拦截 PlayViewUnite，借用番剧「跳过片头片尾」能力让播放器自动跳过片段
  * License: GPL-3.0（数据处理思路参考 kokoryh/Sparkle，GPL-3.0）
  */
 'use strict';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const TAG = '[空降助手]';
 const STORE_CACHE = 'bili_airborne_cache_v1';
 const STORE_PENDING = 'bili_airborne_pending_v1';
 const STORE_NOTIFIED = 'bili_airborne_notified_v1';
+const STORE_PENDING_PLAY = 'bili_airborne_pending_play_v1';
 const CACHE_MAX_ENTRIES = 120;
 const PENDING_MAX_AGE_MS = 20 * 1000;
 const NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;
@@ -39,8 +41,9 @@ const DEFAULTS = {
     server: 'https://www.bsbsb.top',
     cacheTTL: 60,
     debug: false,
+    autoSkip: false,
 };
-const ARG_KEYS = ['categories', 'minDuration', 'notify', 'marker', 'server', 'cacheTTL', 'debug'];
+const ARG_KEYS = ['categories', 'minDuration', 'notify', 'marker', 'server', 'cacheTTL', 'debug', 'autoSkip'];
 
 /* ------------------------------------------------------------------ */
 /* 运行环境                                                             */
@@ -178,6 +181,7 @@ function parseArgs(raw) {
         server,
         cacheTTL: toNumber(vals.cacheTTL, DEFAULTS.cacheTTL, 0, 7 * 24 * 60),
         debug: toBool(vals.debug, DEFAULTS.debug),
+        autoSkip: toBool(vals.autoSkip, DEFAULTS.autoSkip),
     };
 }
 
@@ -792,12 +796,191 @@ function injectLegacy(replyFields, segments, duration) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 实验：自动跳过（PlayViewUnite）                                        */
+/*   借用番剧的「跳过片头片尾」：把片段写成 PGCAnyModel.business.clip_info，   */
+/*   并打开 SKIPOPED 能力，由播放器自己 seek。字段组合参考                    */
+/*   qingmeng1/bilijump-ai 的 Surge 模块。                                  */
+/*   PlayViewUniteReply{vod_info(1), play_arc_conf(2), supplement(5: Any),  */
+/*                      play_arc(6)}                                       */
+/* ------------------------------------------------------------------ */
+
+const PGC_ANY_TYPE_URL = 'type.googleapis.com/bilibili.app.playerunite.pgcanymodel.PGCAnyModel';
+const CONF_FREYA_ENTER = 31;
+const CONF_FREYA_FULL_ENTER = 32;
+const CONF_SKIP_OP_ED = 33;
+const BIZ_TYPE_PGC = 2;
+const CLIP_TYPE_OP = 1;
+// 占位番剧信息：播放器在 PGC 模式下需要 episode_info，取值沿用 bilijump-ai
+const PLACEHOLDER_EP = {
+    epId: 1231523,
+    cid: 27730904912,
+    aid: 113740078909891,
+    epStatus: 2,
+    seasonId: 73081,
+    seasonType: 1,
+    seasonStatus: 13,
+    mode: 2,
+};
+const EMPTY = new Uint8Array(0);
+
+/** ClipInfo{start(2), end(3), clip_type(4), toast_text(5)}，单位：秒 */
+function encodeClip(seg) {
+    return pbEncode([
+        pbVarintField(2, Math.floor(seg.start)),
+        pbVarintField(3, Math.ceil(seg.end)),
+        pbVarintField(4, CLIP_TYPE_OP),
+        pbBytesField(5, utf8Encode('已跳过' + labelOf(seg))),
+    ]);
+}
+
+/** PGCAnyModel{business(3), play_ext_conf(6)} */
+function buildPgcAnyModel(segments) {
+    const P = PLACEHOLDER_EP;
+    const season = pbEncode([
+        pbVarintField(1, P.seasonId),
+        pbVarintField(2, P.seasonType),
+        pbVarintField(3, P.seasonStatus),
+        pbVarintField(7, P.mode),
+    ]);
+    const episode = pbEncode([
+        pbVarintField(1, P.epId),
+        pbVarintField(2, P.cid),
+        pbVarintField(3, P.aid),
+        pbVarintField(4, P.epStatus),
+        pbBytesField(5, season),
+    ]);
+    const watchProgress = pbEncode([
+        pbVarintField(1, P.epId),
+        pbBytesField(2, utf8Encode('OP')),
+        pbVarintField(3, 1),
+        pbVarintField(4, P.cid),
+        pbVarintField(7, P.aid),
+    ]);
+    // PlayViewBusinessInfo{clip_info(6), vip_status(16), episode_info(18), user_status(20)}
+    const business = pbEncode(
+        segments
+            .map(s => pbBytesField(6, encodeClip(s)))
+            .concat([
+                pbVarintField(16, 1),
+                pbBytesField(18, episode),
+                pbBytesField(20, pbEncode([pbBytesField(3, watchProgress)])),
+            ])
+    );
+    return pbEncode([pbBytesField(3, business), pbBytesField(6, pbEncode([pbVarintField(1, 1)]))]);
+}
+
+/** PlayArcConf{arc_confs(1): map<int32, ArcConf>}，替换指定 key 的条目 */
+function setArcConfs(confBytes, overrides) {
+    const fields = pbDecode(confBytes || EMPTY).filter(f => {
+        if (f.no !== 1 || f.wt !== 2) return true;
+        return !Object.prototype.hasOwnProperty.call(overrides, pbGetVarint(pbDecode(f.value), 1));
+    });
+    for (const k of Object.keys(overrides)) {
+        fields.push(pbBytesField(1, pbEncode([pbVarintField(1, Number(k)), pbBytesField(2, overrides[k])])));
+    }
+    return pbEncode(fields);
+}
+
+/** VodInfo.stream_list(5) → Stream.stream_info(1) → 去掉 need_vip(6) */
+function stripNeedVip(vodBytes) {
+    const vod = pbDecode(vodBytes);
+    return pbEncode(
+        vod.map(f => {
+            if (f.no !== 5 || f.wt !== 2) return f;
+            const stream = pbDecode(f.value);
+            const info = pbGetBytes(stream, 1);
+            if (!info) return f;
+            const newInfo = pbDecode(info).filter(x => x.no !== 6);
+            return pbBytesField(5, pbEncode(pbReplace(stream, 1, [pbBytesField(1, pbEncode(newInfo))])));
+        })
+    );
+}
+
+function injectAutoSkip(replyFields, segments) {
+    let out = replyFields;
+    const vod = pbGetBytes(out, 1);
+    if (vod) out = pbReplace(out, 1, [pbBytesField(1, stripNeedVip(vod))]);
+
+    const support = pbEncode([pbVarintField(1, 1)]);
+    const disabled = pbEncode([pbVarintField(2, 1)]);
+    const conf = setArcConfs(pbGetBytes(out, 2), {
+        [CONF_SKIP_OP_ED]: support,
+        [CONF_FREYA_ENTER]: disabled,
+        [CONF_FREYA_FULL_ENTER]: disabled,
+    });
+    out = pbReplace(out, 2, [pbBytesField(2, conf)]);
+
+    const any = pbEncode([pbBytesField(1, utf8Encode(PGC_ANY_TYPE_URL)), pbBytesField(2, buildPgcAnyModel(segments))]);
+    out = pbReplace(out, 5, [pbBytesField(5, any)]);
+
+    const arc = pbGetBytes(out, 6);
+    if (arc) out = pbReplace(out, 6, [pbBytesField(6, pbEncode(pbReplace(pbDecode(arc), 1, [pbVarintField(1, BIZ_TYPE_PGC)])))]);
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
 /* 主流程                                                               */
 /* ------------------------------------------------------------------ */
 
 function parseReqIds(bytes) {
     const fields = pbDecode(grpcUnframe(bytes));
     return { aid: pbGetVarint(fields, 1), cid: pbGetVarint(fields, 2) };
+}
+
+/** PlayViewUniteReq{vod(1): VideoVod{aid(1), cid(2)}} */
+function parsePlayReqIds(bytes) {
+    const vod = pbDecode(pbGetBytes(pbDecode(grpcUnframe(bytes)), 1) || EMPTY);
+    return { aid: pbGetVarint(vod, 1), cid: pbGetVarint(vod, 2) };
+}
+
+async function onPlayRequest(cfg) {
+    if (!cfg.autoSkip) return done({});
+    const body = toBytes($request.body);
+    if (!body) return done({});
+    const { aid, cid } = parsePlayReqIds(body);
+    if (!aid) return done({});
+    const bvid = av2bv(aid);
+    let result;
+    try {
+        result = await getSegments(cfg, bvid, cid);
+    } catch (e) {
+        log('自动跳过：查询失败', bvid, String(e && e.message ? e.message : e));
+        return done({});
+    }
+    writeJSON(STORE_PENDING_PLAY, { aid, cid, bvid, t: Date.now(), segments: result.segments });
+    debug('自动跳过：片段', bvid, result.segments.length + ' 段');
+    done({});
+}
+
+function onPlayResponse(cfg) {
+    if (!cfg.autoSkip) return done({});
+    const pending = readJSON(STORE_PENDING_PLAY, null);
+    if (!pending || Date.now() - pending.t > PENDING_MAX_AGE_MS || !pending.segments || !pending.segments.length) {
+        return done({});
+    }
+    const reqBody = typeof $request !== 'undefined' ? toBytes($request.body) : null;
+    if (reqBody) {
+        try {
+            const ids = parsePlayReqIds(reqBody);
+            if (ids.aid && (ids.aid !== pending.aid || String(ids.cid) !== String(pending.cid))) {
+                debug('自动跳过：响应与缓存的视频不一致');
+                return done({});
+            }
+        } catch (e) {
+            /* 响应阶段读不到请求体时按时间窗口匹配 */
+        }
+    }
+    const body = toBytes($response.body);
+    if (!body) return done({});
+    const newFields = injectAutoSkip(pbDecode(grpcUnframe(body)), pending.segments);
+    if (cfg.debug) {
+        notify(
+            '空降助手 · 调试',
+            pending.bvid + ' 已注入自动跳过',
+            pending.segments.map(s => `${fmtTime(s.start)} → ${fmtTime(s.end)}`).join('\n')
+        );
+    }
+    done({ body: grpcFrame(pbEncode(newFields)) });
 }
 
 async function onRequest(cfg) {
@@ -887,8 +1070,9 @@ function onResponse(cfg, url) {
         const cfg = parseArgs(typeof $argument !== 'undefined' ? $argument : undefined);
         DEBUG = cfg.debug;
         const url = (typeof $request !== 'undefined' && $request.url) || '';
-        if (typeof $response !== 'undefined') onResponse(cfg, url);
-        else await onRequest(cfg);
+        const isPlay = /playerunite\.v1\.Player\/PlayViewUnite/.test(url);
+        if (typeof $response !== 'undefined') isPlay ? onPlayResponse(cfg) : onResponse(cfg, url);
+        else await (isPlay ? onPlayRequest(cfg) : onRequest(cfg));
     } catch (e) {
         log('脚本异常', String(e && e.stack ? e.stack : e));
         done({});
