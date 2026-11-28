@@ -25,14 +25,14 @@ function decode(buf) {
   return out;
 }
 
-function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }) {
+function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, headers }) {
   const notes = [], logs = [];
   let doneVal; let resolveDone; const donePromise = new Promise(r => (resolveDone = r));
   const ctx = {
     console: { log: (...a) => logs.push(a.join(' ')) },
     setTimeout, clearTimeout, Promise, BigInt, Uint8Array, Uint16Array, Uint32Array, ArrayBuffer, JSON, Date, Math, Set, Array, Object, String, Number, encodeURIComponent, isFinite, Error,
     $argument: argument,
-    $request: { url, headers: {}, body: reqBody },
+    $request: { url, headers: headers || {}, body: reqBody },
     $persistentStore: { read: k => store[k] ?? null, write: (v, k) => { store[k] = v; return true; } },
     $notification: { post: (t, s, b) => notes.push({ t, s, b }) },
     $httpClient: { get: (opts, cb) => httpHandler(opts, cb) },
@@ -79,6 +79,8 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   assert.deepStrictEqual(JSON.parse(JSON.stringify([p2.categories, p2.minDuration, p2.marker, p2.server])), [['sponsor', 'outro'], 3, false, 'https://www.bsbsb.top']);
   const p3 = run('parseArgs(undefined)');
   assert.deepStrictEqual(JSON.parse(JSON.stringify(p3.categories)), ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
+  assert.strictEqual(p3.autoSkip, true);
+  assert.strictEqual(run(`parseArgs("[sponsor, 3, true, true, https://www.bsbsb.top, 60, false, false]")`).autoSkip, false);
   console.log('✓ 参数解析');
 
   // ---- 2. 集成：请求阶段
@@ -99,7 +101,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   ]);
   const http = (opts, cb) => { httpCalls++; lastUrl = opts.url;
     assert.ok(!opts.url.includes(bvid), '不应发送明文 BV 号');
-    assert.strictEqual(opts.headers['x-ext-version'], '1.2.0');
+    assert.strictEqual(opts.headers['x-ext-version'], '1.3.0');
     setTimeout(() => cb(null, { status: 200 }, apiResp), 5); };
   const store = {};
   const reqMsg = Buffer.concat([fV(1, aid), fV(2, cid)]);
@@ -176,5 +178,53 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   const r10 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: 'not-binary', argument: undefined, store: {}, httpHandler: http });
   assert.strictEqual(JSON.stringify(r10.doneVal), "{}");
   console.log('✓ 异常路径（不匹配、关闭标记、5xx、404、超时、非二进制体）');
+
+  // ---- 7. 9.17 以前的客户端：替换 Chronos + 空降弹幕
+  const oldUA = { 'User-Agent': 'bili-universal/91601100 os/ios model/iPhone 16 mobi_app/iphone build/91601100' };
+  const newUA = { 'user-agent': 'bili-universal/92101100 os/ios' };
+  const chronosOf = buf => { const d = decode(decode(unframe(buf)).find(f => f.no === 2).v); const g = n => d.find(f => f.no === n); return [Buffer.from(g(1).v).toString(), Buffer.from(g(2).v).toString(), !!g(3)]; };
+  const replyC = Buffer.concat([fB(1, otherGuide), fB(2, Buffer.concat([fB(1, 'unknown-md5'), fB(2, 'https://x/y.zip'), fB(3, 'sig')])), fB(4, 'dm-bytes')]);
+  // 旧版：替换 chronos，同时照常写进度条
+  const c1 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store, httpHandler: http, headers: oldUA });
+  assert.deepStrictEqual(chronosOf(c1.doneVal.body), ['106d21a147f49e9d4ef86e2e8523474f', 'https://raw.githubusercontent.com/kokoryh/chronos/refs/heads/master/106d21a147f49e9d4ef86e2e8523474f.zip', false]);
+  assert.ok(decode(decode(decode(unframe(c1.doneVal.body))[0].v)[1].v).filter(f => f.no === 1).length === 5, '进度条标记仍写入');
+  // 已知 md5 / hd2 变体
+  const replyHd = Buffer.concat([fB(2, Buffer.concat([fB(1, '325e7073ffc6fb5263682fecdcd1058f'), fB(2, 'f')]))]);
+  const c2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyHd, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: { 'user-agent': 'bili-hd2/91601100' } });
+  assert.strictEqual(chronosOf(c2.doneVal.body)[0], '932002070dc1b51241198a074d2279fc');
+  // 新版或关闭开关：chronos 原样保留
+  const c3 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store, httpHandler: http, headers: newUA });
+  assert.deepStrictEqual(chronosOf(c3.doneVal.body), ['unknown-md5', 'https://x/y.zip', true]);
+  const argNoSkip = argument.replace(/\]$/, ', false]');
+  const c4 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argNoSkip, store, httpHandler: http, headers: oldUA });
+  assert.deepStrictEqual(chronosOf(c4.doneVal.body), ['unknown-md5', 'https://x/y.zip', true]);
+  // 关闭进度条标记 + 新版：不改响应
+  const c5 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: newUA });
+  assert.strictEqual(JSON.stringify(c5.doneVal), '{}');
+  console.log('✓ 旧版客户端：替换 Chronos');
+
+  const dmUrl = 'https://grpc.biliapi.net/bilibili.community.service.dm.v1.DM/DmSegMobile';
+  const dmReq = seg => Buffer.concat([fV(1, aid), fV(2, cid), fV(3, 1), fV(4, seg)]);
+  const callsDm = httpCalls;
+  const e1 = await makeEnv({ phase: 'request', url: dmUrl, reqBody: frame(dmReq(1), true), argument, store, httpHandler: http, headers: oldUA });
+  assert.strictEqual(JSON.stringify(e1.doneVal), '{}'); assert.strictEqual(httpCalls, callsDm, '命中缓存');
+  assert.ok(JSON.parse(store.bili_airborne_pending_dm_v1)[aid + '|' + cid]);
+  const realDm = fB(1, Buffer.concat([fV(1, 999), fV(2, 5000), fB(7, 'real')]));
+  const dmElems = buf => decode(unframe(buf)).filter(f => f.no === 1).map(f => { const d = decode(f.v); const g = n => d.find(x => x.no === n); return [g(2).v, g(3) ? g(3).v : 0, Buffer.from(g(7).v).toString(), g(10) ? Buffer.from(g(10).v).toString() : '']; });
+  const e2 = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(dmReq(1), false), respBody: frame(realDm, true), argument, store, httpHandler: http, headers: oldUA });
+  console.log('  空降弹幕（第 1 段）：', JSON.stringify(dmElems(e2.doneVal.body)));
+  assert.deepStrictEqual(dmElems(e2.doneVal.body), [[5000, 0, 'real', ''], [2000, 5, '空指部已就位', 'airborne:12000'], [82200, 5, '空指部已就位', 'airborne:140000']]);
+  const e3 = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(dmReq(2), false), respBody: frame(realDm, false), argument, store, httpHandler: http, headers: oldUA });
+  assert.deepStrictEqual(dmElems(e3.doneVal.body).slice(1), [[582000, 5, '空指部已就位', 'airborne:600400']]);
+  const e4 = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(dmReq(3), false), respBody: frame(realDm, false), argument, store, httpHandler: http, headers: oldUA });
+  assert.strictEqual(JSON.stringify(e4.doneVal), '{}', '本段没有片段时不改');
+  // 新版 / 关闭开关 / 非视频弹幕：不处理
+  for (const [hdr, arg, req] of [[newUA, argument, dmReq(1)], [oldUA, argNoSkip, dmReq(1)], [oldUA, argument, Buffer.concat([fV(1, aid), fV(2, cid), fV(3, 2), fV(4, 1)])]]) {
+    const r = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(req, false), respBody: frame(realDm, false), argument: arg, store, httpHandler: http, headers: hdr });
+    assert.strictEqual(JSON.stringify(r.doneVal), '{}');
+  }
+  const e5 = await makeEnv({ phase: 'request', url: dmUrl, reqBody: frame(dmReq(1), false), argument, store: {}, httpHandler: () => { throw new Error('新版不应查询'); }, headers: newUA });
+  assert.strictEqual(JSON.stringify(e5.doneVal), '{}');
+  console.log('✓ 旧版客户端：空降弹幕');
   console.log('\n全部通过');
 })().catch(e => { console.error('✗', e); process.exit(1); });

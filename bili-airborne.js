@@ -3,15 +3,17 @@
  * 在哔哩哔哩 iOS 客户端中接入 BilibiliSponsorBlock（bsbsb.top）社区片段数据：
  *   - 请求阶段：拦截 ViewProgress，按 BV 号 SHA-256 前缀查询片段（不发送明文 BV 号），带本地缓存，可推送通知
  *   - 响应阶段：把片段写入进度条看点（VideoPoint），可点击跳转
+ *   - 9.17 以前的客户端：替换 Chronos 包并在弹幕里插入「空降」弹幕，播放到片段时自动跳过
  * License: GPL-3.0（数据处理思路参考 kokoryh/Sparkle，GPL-3.0）
  */
 'use strict';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const TAG = '[空降助手]';
 const STORE_CACHE = 'bili_airborne_cache_v1';
 const STORE_PENDING = 'bili_airborne_pending_v1';
 const STORE_NOTIFIED = 'bili_airborne_notified_v1';
+const STORE_PENDING_DM = 'bili_airborne_pending_dm_v1';
 const CACHE_MAX_ENTRIES = 120;
 const PENDING_MAX_AGE_MS = 20 * 1000;
 const NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;
@@ -39,8 +41,9 @@ const DEFAULTS = {
     server: 'https://www.bsbsb.top',
     cacheTTL: 60,
     debug: false,
+    autoSkip: true,
 };
-const ARG_KEYS = ['categories', 'minDuration', 'notify', 'marker', 'server', 'cacheTTL', 'debug'];
+const ARG_KEYS = ['categories', 'minDuration', 'notify', 'marker', 'server', 'cacheTTL', 'debug', 'autoSkip'];
 
 /* ------------------------------------------------------------------ */
 /* 运行环境                                                             */
@@ -178,6 +181,7 @@ function parseArgs(raw) {
         server,
         cacheTTL: toNumber(vals.cacheTTL, DEFAULTS.cacheTTL, 0, 7 * 24 * 60),
         debug: toBool(vals.debug, DEFAULTS.debug),
+        autoSkip: toBool(vals.autoSkip, DEFAULTS.autoSkip),
     };
 }
 
@@ -792,6 +796,168 @@ function injectLegacy(replyFields, segments, duration) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 自动跳过（仅 9.17 以前的客户端）                                         */
+/*   9.17.0 起 App 强制校验 Chronos 包的 RSA 签名，以下做法只对旧版有效：      */
+/*   1. ViewProgressReply.chronos(2){md5(1), file(2), sign(3)} 换成          */
+/*      kokoryh/chronos 中改过的包并去掉签名                                 */
+/*   2. DmSegMobileReply.elems(1) 追加 action="airborne:<结束毫秒>" 的弹幕，   */
+/*      播放到该弹幕时由改过的 Chronos 跳到片段结尾                           */
+/*   做法与取值参考 kokoryh/Sparkle（GPL-3.0）                               */
+/* ------------------------------------------------------------------ */
+
+const CHRONOS_SIGNED_FROM_VERSION = 91700000;
+const CHRONOS_BASE_URL = 'https://raw.githubusercontent.com/kokoryh/chronos/refs/heads/master/';
+const CHRONOS_MD5_MAP = {
+    universal: '106d21a147f49e9d4ef86e2e8523474f',
+    hd2: 'e5a968f1a5055bbe5c12e67b100a6dcb',
+    inter: '8c3feda2e92bf60e8a7aeade1a231586',
+    '5bca6725b04c018358e69be749f0ee11': '106d21a147f49e9d4ef86e2e8523474f', // universal 3.11.0
+    '45b564f5ba1fdd3746406937059addd8': 'e5a968f1a5055bbe5c12e67b100a6dcb', // hd 3.8.20
+    '325e7073ffc6fb5263682fecdcd1058f': '932002070dc1b51241198a074d2279fc', // hd 2.7.4
+    '3a14beddd23328eaddfe9f0eb048d713': '8c3feda2e92bf60e8a7aeade1a231586', // inter 2.7.3
+};
+const DM_SEGMENT_MS = 6 * 60 * 1000;
+const DM_START_OFFSET_MS = 2000;
+const DM_PENDING_MAX_AGE_MS = 10 * 60 * 1000;
+const DM_PENDING_MAX_ENTRIES = 30;
+const EMPTY = new Uint8Array(0);
+
+function headerValue(headers, name) {
+    if (!headers) return '';
+    const lower = name.toLowerCase();
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === lower) return String(headers[k] || '');
+    return '';
+}
+
+/** 从 User-Agent（如 bili-universal/91601100）解析客户端类型和 build 号 */
+function biliClient() {
+    const ua = headerValue(typeof $request !== 'undefined' ? $request.headers : null, 'user-agent');
+    const m = ua.match(/bili-([^/\s]+)\/(\d+)/);
+    return m ? { variant: m[1], build: Number(m[2]) } : { variant: '', build: 0 };
+}
+
+function isChronosSkipClient(client) {
+    return client.build > 0 && client.build < CHRONOS_SIGNED_FROM_VERSION;
+}
+
+function chronosString(fields, no) {
+    const b = pbGetBytes(fields, no);
+    if (!b) return '';
+    let out = '';
+    for (const c of b) out += String.fromCharCode(c);
+    return out;
+}
+
+/** 返回替换后的 ViewProgressReply 字段；没有 chronos 时返回 null */
+function patchChronos(replyFields, variant) {
+    const raw = pbGetBytes(replyFields, 2);
+    if (!raw) return null;
+    const chronos = pbDecode(raw);
+    const md5 = CHRONOS_MD5_MAP[chronosString(chronos, 1)] || CHRONOS_MD5_MAP[variant] || CHRONOS_MD5_MAP.universal;
+    const kept = chronos.filter(f => f.no !== 1 && f.no !== 2 && f.no !== 3);
+    const newChronos = [pbBytesField(1, utf8Encode(md5)), pbBytesField(2, utf8Encode(CHRONOS_BASE_URL + md5 + '.zip'))].concat(kept);
+    return pbReplace(replyFields, 2, [pbBytesField(2, pbEncode(newChronos))]);
+}
+
+/** DmSegMobileReq{pid(1), oid(2), type(3), segment_index(4)} */
+function parseDmReq(bytes) {
+    const f = pbDecode(grpcUnframe(bytes));
+    return { aid: pbGetVarint(f, 1), cid: pbGetVarint(f, 2), type: pbGetVarint(f, 3), segment: pbGetVarint(f, 4) };
+}
+
+function savePending(storeKey, entry, maxAgeMs, maxEntries) {
+    const now = Date.now();
+    const map = readJSON(storeKey, {});
+    const fresh = {};
+    for (const k of Object.keys(map)) if (map[k] && now - map[k].t <= maxAgeMs) fresh[k] = map[k];
+    fresh[entry.aid + '|' + entry.cid] = entry;
+    writeJSON(storeKey, pruneMap(fresh, maxEntries));
+}
+
+function loadPending(storeKey, ids, maxAgeMs) {
+    const map = readJSON(storeKey, {});
+    let entry = null;
+    if (ids && ids.aid) entry = map[ids.aid + '|' + ids.cid] || null;
+    else for (const k of Object.keys(map)) if (map[k] && (!entry || map[k].t > entry.t)) entry = map[k];
+    return entry && Date.now() - entry.t <= maxAgeMs ? entry : null;
+}
+
+/** 只为落在本段弹幕（每段 6 分钟）里的片段生成空降弹幕 */
+function buildAirborneDanmaku(segments, segmentIndex) {
+    const lo = segmentIndex > 0 ? (segmentIndex - 1) * DM_SEGMENT_MS : 0;
+    const hi = segmentIndex > 0 ? segmentIndex * DM_SEGMENT_MS : Infinity;
+    const out = [];
+    segments.forEach((seg, i) => {
+        const start = Math.floor(seg.start * 1000) + DM_START_OFFSET_MS;
+        const end = Math.floor(seg.end * 1000);
+        if (end - start < 1000 || start < lo || start >= hi) return;
+        const id = String(i + 1);
+        out.push(
+            pbEncode([
+                pbVarintField(1, i + 1),
+                pbVarintField(2, start),
+                pbVarintField(3, 5),
+                pbVarintField(4, 50),
+                pbVarintField(5, 16777215),
+                pbBytesField(6, utf8Encode('1948dd5d')),
+                pbBytesField(7, utf8Encode('空指部已就位')),
+                pbVarintField(8, 1735660800),
+                pbVarintField(9, 11),
+                pbBytesField(10, utf8Encode('airborne:' + end)),
+                pbBytesField(12, utf8Encode(id)),
+                pbVarintField(13, 1310724),
+                pbVarintField(25, 1),
+                pbVarintField(26, 212364987),
+                pbVarintField(27, 1),
+            ])
+        );
+    });
+    return out;
+}
+
+async function onDmRequest(cfg) {
+    if (!cfg.autoSkip || !isChronosSkipClient(biliClient())) return done({});
+    const body = toBytes($request.body);
+    if (!body) return done({});
+    const req = parseDmReq(body);
+    if (req.type !== 1 || !req.aid) return done({});
+    const bvid = av2bv(req.aid);
+    try {
+        const result = await getSegments(cfg, bvid, req.cid);
+        savePending(STORE_PENDING_DM, { aid: req.aid, cid: req.cid, bvid, t: Date.now(), segments: result.segments }, DM_PENDING_MAX_AGE_MS, DM_PENDING_MAX_ENTRIES);
+    } catch (e) {
+        const msg = String(e && e.message ? e.message : e);
+        log('弹幕：查询失败', bvid, msg);
+        if (cfg.debug) notify('空降助手 · 调试', bvid + ' 查询失败（弹幕）', msg);
+    }
+    done({});
+}
+
+function onDmResponse(cfg) {
+    if (!cfg.autoSkip || !isChronosSkipClient(biliClient())) return done({});
+    let req = null;
+    const reqBody = typeof $request !== 'undefined' ? toBytes($request.body) : null;
+    if (reqBody) {
+        try {
+            req = parseDmReq(reqBody);
+        } catch (e) {
+            req = null;
+        }
+    }
+    if (req && req.type !== 1) return done({});
+    const entry = loadPending(STORE_PENDING_DM, req, DM_PENDING_MAX_AGE_MS);
+    if (!entry || !entry.segments || !entry.segments.length) return done({});
+    const elems = buildAirborneDanmaku(entry.segments, req ? req.segment : 0);
+    if (!elems.length) return done({});
+    const body = toBytes($response.body);
+    if (!body) return done({});
+    const fields = pbDecode(grpcUnframe(body)).concat(elems.map(b => pbBytesField(1, b)));
+    debug('已插入空降弹幕', entry.bvid, '第 ' + (req ? req.segment : '?') + ' 段弹幕', elems.length + ' 条');
+    if (cfg.debug) notify('空降助手 · 调试', entry.bvid + ' 已插入 ' + elems.length + ' 条空降弹幕', '弹幕分段 ' + (req ? req.segment : '?'));
+    done({ body: grpcFrame(pbEncode(fields)) });
+}
+
+/* ------------------------------------------------------------------ */
 /* 主流程                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -849,11 +1015,11 @@ async function onRequest(cfg) {
     done({});
 }
 
-function onResponse(cfg, url) {
-    if (!cfg.marker) return done({});
+/** 当前 ViewProgress 的片段：没有、过期或与请求的视频不一致时返回 null */
+function matchedPending() {
     const pending = readJSON(STORE_PENDING, null);
     if (!pending || Date.now() - pending.t > PENDING_MAX_AGE_MS || !pending.segments || !pending.segments.length) {
-        return done({});
+        return null;
     }
     const reqBody = typeof $request !== 'undefined' ? toBytes($request.body) : null;
     if (reqBody) {
@@ -861,25 +1027,46 @@ function onResponse(cfg, url) {
             const ids = parseReqIds(reqBody);
             if (ids.aid && (ids.aid !== pending.aid || String(ids.cid) !== String(pending.cid))) {
                 debug('响应与缓存的视频不一致，跳过标记');
-                return done({});
+                return null;
             }
         } catch (e) {
             /* 响应阶段读不到请求体时按时间窗口匹配 */
         }
     }
+    return pending;
+}
+
+function onResponse(cfg, url) {
+    const client = biliClient();
+    const wantChronos = cfg.autoSkip && isChronosSkipClient(client);
+    const pending = cfg.marker ? matchedPending() : null;
+    if (!wantChronos && !pending) return done({});
 
     const body = toBytes($response.body);
     if (!body) {
         log('拿不到二进制响应体，请确认脚本配置了 binary-body-mode=true');
         return done({});
     }
-    const fields = pbDecode(grpcUnframe(body));
-    const legacy = /bilibili\.app\.view\.v1\./.test(url);
-    const newFields = legacy
-        ? injectLegacy(fields, pending.segments, pending.duration)
-        : injectViewUnite(fields, pending.segments, pending.duration);
-    debug('已写入进度条标记', pending.bvid, pending.segments.length + ' 段');
-    done({ body: grpcFrame(pbEncode(newFields)) });
+    let fields = pbDecode(grpcUnframe(body));
+    let changed = false;
+    if (wantChronos) {
+        const patched = patchChronos(fields, client.variant);
+        if (patched) {
+            fields = patched;
+            changed = true;
+            debug('已替换 Chronos', client.variant, client.build);
+        }
+    }
+    if (pending) {
+        const legacy = /bilibili\.app\.view\.v1\./.test(url);
+        fields = legacy
+            ? injectLegacy(fields, pending.segments, pending.duration)
+            : injectViewUnite(fields, pending.segments, pending.duration);
+        changed = true;
+        debug('已写入进度条标记', pending.bvid, pending.segments.length + ' 段');
+    }
+    if (!changed) return done({});
+    done({ body: grpcFrame(pbEncode(fields)) });
 }
 
 (async () => {
@@ -887,8 +1074,9 @@ function onResponse(cfg, url) {
         const cfg = parseArgs(typeof $argument !== 'undefined' ? $argument : undefined);
         DEBUG = cfg.debug;
         const url = (typeof $request !== 'undefined' && $request.url) || '';
-        if (typeof $response !== 'undefined') onResponse(cfg, url);
-        else await onRequest(cfg);
+        const isDm = /community\.service\.dm\.v1\.DM\/DmSegMobile/.test(url);
+        if (typeof $response !== 'undefined') isDm ? onDmResponse(cfg) : onResponse(cfg, url);
+        else await (isDm ? onDmRequest(cfg) : onRequest(cfg));
     } catch (e) {
         log('脚本异常', String(e && e.stack ? e.stack : e));
         done({});

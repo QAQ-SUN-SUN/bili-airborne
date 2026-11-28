@@ -11,8 +11,9 @@
 - 推送通知列出片段起止时间（同一视频 10 分钟内只推一次）
 - 在进度条看点（VideoPoint）里标出片段；原有看点会被切分保留
 - 可自定义服务器地址和查询策略，调试模式会推送失败原因
+- 9.17.0 以前的客户端：自动跳过（替换 Chronos 包 + 空降弹幕）
 
-新版客户端（9.17 及以后）无法自动跳过，只能通过通知和进度条标记手动跳转。
+9.17.0 及以后的客户端会校验 Chronos 包签名，无法自动跳过，只能通过通知和进度条标记手动跳转。
 
 ## 工作方式
 
@@ -21,11 +22,19 @@
 | http-request | `bilibili.app.{view,viewunite}.v1.View/ViewProgress` | 解析 aid/cid → 转成 BV 号 → 哈希前缀查询 → 缓存 → 通知，片段写入 `$persistentStore` |
 | http-response | 同上 | 读取刚才的片段，写入 `ViewProgressReply` 的看点 |
 
+| http-response | `ViewProgress`（仅 9.17 以前） | 把 `chronos` 换成 kokoryh/chronos 中改过的包并去掉签名 |
+| http-request | `bilibili.community.service.dm.v1.DM/DmSegMobile`（仅 9.17 以前） | 查询片段，写入 `$persistentStore` |
+| http-response | 同上 | 在本段弹幕里追加 `action="airborne:<结束毫秒>"` 的弹幕，播放到片段开头 2 秒后由 Chronos 跳到结尾 |
+
+客户端版本从 User-Agent（如 `bili-universal/91601100`）读取，build 号小于 `91700000` 才会处理，否则这两步什么都不改。
+
 协议字段：
 
 - viewunite：`ViewProgressReply.video_guide(1) → VideoGuide.video_point(2) → VideoViewPoint{points(1), point_permanent(3)}`
 - view（iPad 等旧版）：`ViewProgressReply{points(4), point_permanent(6)}`
 - `VideoPoint{type(1), from(2), to(3), content(4), cover(5)}`，单位是秒
+- `ViewProgressReply.chronos(2) → Chronos{md5(1), file(2), sign(3)}`
+- `DmSegMobileReq{pid(1), oid(2), type(3), segment_index(4)}`，每段弹幕 6 分钟；`DmSegMobileReply.elems(1) → DanmakuElem{progress(2) 毫秒, action(10), ...}`
 
 gRPC 帧支持 gzip、zlib 和 raw deflate 解压，写回时不压缩（flag=0）。protobuf 里没改动的字段按原始字节回写。
 
@@ -58,4 +67,4 @@ node tests/run.js bili-airborne.js
 
 ## 许可
 
-GPL-3.0。数据处理思路参考 [kokoryh/Sparkle](https://github.com/kokoryh/Sparkle)（GPL-3.0），片段数据来自 bsbsb.top 社区。
+GPL-3.0。数据处理思路参考 [kokoryh/Sparkle](https://github.com/kokoryh/Sparkle)（GPL-3.0），旧版自动跳过使用的 Chronos 包来自 [kokoryh/chronos](https://github.com/kokoryh/chronos)（GPL-3.0），片段数据来自 bsbsb.top 社区。
