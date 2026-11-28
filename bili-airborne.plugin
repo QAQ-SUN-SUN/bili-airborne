@@ -1,7 +1,7 @@
 #!name=空降助手 · 魔改版
 #!desc=接入 BilibiliSponsorBlock（bsbsb.top）社区片段：哈希前缀查询保护隐私，多类别可选，本地缓存，推送片段时间表，并在进度条上标出可点击跳转的片段。使用前请把 Sparkle 等插件自带的「空降助手」关掉。
 #!author=魔改自 kokoryh/Sparkle 的思路
-#!version=1.1.0
+#!version=1.1.1
 #!system=iOS
 
 [Argument]

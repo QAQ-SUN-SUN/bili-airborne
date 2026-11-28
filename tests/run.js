@@ -102,7 +102,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   ]);
   const http = (opts, cb) => { httpCalls++; lastUrl = opts.url;
     assert.ok(!opts.url.includes(bvid), '不应发送明文 BV 号');
-    assert.strictEqual(opts.headers['x-ext-version'], '1.1.0');
+    assert.strictEqual(opts.headers['x-ext-version'], '1.1.1');
     setTimeout(() => cb(null, { status: 200 }, apiResp), 5); };
   const store = {};
   const reqMsg = Buffer.concat([fV(1, aid), fV(2, cid)]);
@@ -194,7 +194,12 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   // 请求阶段：命中缓存，写入 pending，不推送通知
   const a1 = await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(playReq, true), argument: argAuto, store, httpHandler: http });
   assert.strictEqual(httpCalls, callsBefore); assert.strictEqual(a1.notes.length, 0);
-  assert.deepStrictEqual(JSON.parse(store.bili_airborne_pending_play_v1).segments.map(s => [s.start, s.end]), [[0, 12], [80.2, 140], [580, 600.4]]);
+  assert.deepStrictEqual(JSON.parse(store.bili_airborne_pending_play_v1)[aid + '|' + cid].segments.map(s => [s.start, s.end]), [[0, 12], [80.2, 140], [580, 600.4]]);
+  // 预加载其它视频（没有片段）不会覆盖当前视频
+  const preloadReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 999999), fV(2, 1)]))]);
+  await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(preloadReq, false), argument: argAuto, store,
+    httpHandler: (o, cb) => cb(null, { status: 404 }, 'Not Found') });
+  assert.strictEqual(Object.keys(JSON.parse(store.bili_airborne_pending_play_v1)).length, 2);
   // 响应阶段
   const mapEntry = (k, conf) => fB(1, Buffer.concat([fV(1, k), fB(2, conf)]));
   const streamInfo = Buffer.concat([fV(1, 80), fV(6, 1)]);
@@ -236,6 +241,21 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   // 调试模式推送注入结果
   const a3 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: frame(playReply, false), argument: argAuto.replace(', false, true]', ', true, true]'), store, httpHandler: http });
   assert.ok(a3.notes[0].s.includes('已注入自动跳过'), JSON.stringify(a3.notes));
+  // 调试模式：请求阶段、找不到记录、没有片段都有推送
+  const argAutoDbg = argAuto.replace(', false, true]', ', true, true]');
+  const d1 = await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(playReq, false), argument: argAutoDbg, store, httpHandler: http });
+  assert.ok(d1.notes[0].s.includes('拦截到播放请求') && d1.notes[0].b.includes(bvid) && d1.notes[0].b.includes('3 段'), JSON.stringify(d1.notes));
+  const unknownReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 5555), fV(2, 6)]))]);
+  const d2 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(unknownReq, false), respBody: frame(playReply, false), argument: argAutoDbg, store, httpHandler: http });
+  assert.strictEqual(JSON.stringify(d2.doneVal), '{}'); assert.ok(d2.notes[0].s.includes('没有对应片段'), JSON.stringify(d2.notes));
+  const d3 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(preloadReq, false), respBody: frame(playReply, false), argument: argAutoDbg, store, httpHandler: http });
+  assert.strictEqual(JSON.stringify(d3.doneVal), '{}'); assert.ok(d3.notes[0].b.includes('没有片段'), JSON.stringify(d3.notes));
+  // 响应阶段读不到请求体时用最近一条记录（这里是当前视频，d1 刚刷新过）
+  const d4 = await makeEnv({ phase: 'response', url: playUrl, reqBody: null, respBody: frame(playReply, false), argument: argAuto, store, httpHandler: http });
+  assert.ok(d4.doneVal.body, '无请求体时应按最近记录注入');
+  // 脚本异常时调试推送
+  const d5 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: new Uint8Array([0, 0, 0, 0, 9, 1]), argument: argAutoDbg, store, httpHandler: http });
+  assert.strictEqual(JSON.stringify(d5.doneVal), '{}'); assert.ok(d5.notes.some(n => n.s.includes('脚本异常')), JSON.stringify(d5.notes));
   // 视频不一致 / 空响应
   const otherReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 123), fV(2, 4)]))]);
   const a4 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(otherReq, false), respBody: frame(playReply, false), argument: argAuto, store, httpHandler: http });

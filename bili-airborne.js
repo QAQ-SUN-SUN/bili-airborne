@@ -8,7 +8,7 @@
  */
 'use strict';
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const TAG = '[空降助手]';
 const STORE_CACHE = 'bili_airborne_cache_v1';
 const STORE_PENDING = 'bili_airborne_pending_v1';
@@ -933,53 +933,94 @@ function parsePlayReqIds(bytes) {
     return { aid: pbGetVarint(vod, 1), cid: pbGetVarint(vod, 2) };
 }
 
+const PLAY_PENDING_MAX_AGE_MS = 60 * 1000;
+const PLAY_PENDING_MAX_ENTRIES = 30;
+
+function debugNotify(cfg, subtitle, body) {
+    if (cfg.debug) notify('空降助手 · 自动跳过', subtitle, body || '');
+}
+
+/** 按 aid|cid 分别保存，避免预加载等其它视频的请求覆盖当前视频 */
+function savePlayPending(entry) {
+    const now = Date.now();
+    const map = readJSON(STORE_PENDING_PLAY, {});
+    const fresh = {};
+    for (const k of Object.keys(map)) if (map[k] && now - map[k].t <= PLAY_PENDING_MAX_AGE_MS) fresh[k] = map[k];
+    fresh[entry.aid + '|' + entry.cid] = entry;
+    writeJSON(STORE_PENDING_PLAY, pruneMap(fresh, PLAY_PENDING_MAX_ENTRIES));
+}
+
+function loadPlayPending(ids) {
+    const now = Date.now();
+    const map = readJSON(STORE_PENDING_PLAY, {});
+    let entry = null;
+    if (ids && ids.aid) entry = map[ids.aid + '|' + ids.cid] || null;
+    else {
+        for (const k of Object.keys(map)) if (map[k] && (!entry || map[k].t > entry.t)) entry = map[k];
+    }
+    if (entry && now - entry.t > PLAY_PENDING_MAX_AGE_MS) return { entry: null, expired: true };
+    return { entry, expired: false };
+}
+
 async function onPlayRequest(cfg) {
     if (!cfg.autoSkip) return done({});
     const body = toBytes($request.body);
-    if (!body) return done({});
+    if (!body) {
+        debugNotify(cfg, '拿不到播放请求体', '请检查 binary-body-mode 设置');
+        return done({});
+    }
     const { aid, cid } = parsePlayReqIds(body);
-    if (!aid) return done({});
+    if (!aid) {
+        debugNotify(cfg, '播放请求里没有 aid');
+        return done({});
+    }
     const bvid = av2bv(aid);
     let result;
     try {
         result = await getSegments(cfg, bvid, cid);
     } catch (e) {
-        log('自动跳过：查询失败', bvid, String(e && e.message ? e.message : e));
+        const msg = String(e && e.message ? e.message : e);
+        log('自动跳过：查询失败', bvid, msg);
+        debugNotify(cfg, bvid + ' 查询失败', msg);
         return done({});
     }
-    writeJSON(STORE_PENDING_PLAY, { aid, cid, bvid, t: Date.now(), segments: result.segments });
-    debug('自动跳过：片段', bvid, result.segments.length + ' 段');
+    savePlayPending({ aid, cid, bvid, t: Date.now(), segments: result.segments });
+    debugNotify(cfg, '① 拦截到播放请求', `${bvid}（cid ${cid}）· ${result.segments.length} 段`);
     done({});
 }
 
 function onPlayResponse(cfg) {
     if (!cfg.autoSkip) return done({});
-    const pending = readJSON(STORE_PENDING_PLAY, null);
-    if (!pending || Date.now() - pending.t > PENDING_MAX_AGE_MS || !pending.segments || !pending.segments.length) {
-        return done({});
-    }
+    let ids = null;
     const reqBody = typeof $request !== 'undefined' ? toBytes($request.body) : null;
     if (reqBody) {
         try {
-            const ids = parsePlayReqIds(reqBody);
-            if (ids.aid && (ids.aid !== pending.aid || String(ids.cid) !== String(pending.cid))) {
-                debug('自动跳过：响应与缓存的视频不一致');
-                return done({});
-            }
+            ids = parsePlayReqIds(reqBody);
         } catch (e) {
-            /* 响应阶段读不到请求体时按时间窗口匹配 */
+            ids = null;
         }
     }
-    const body = toBytes($response.body);
-    if (!body) return done({});
-    const newFields = injectAutoSkip(pbDecode(grpcUnframe(body)), pending.segments);
-    if (cfg.debug) {
-        notify(
-            '空降助手 · 调试',
-            pending.bvid + ' 已注入自动跳过',
-            pending.segments.map(s => `${fmtTime(s.start)} → ${fmtTime(s.end)}`).join('\n')
-        );
+    const { entry, expired } = loadPlayPending(ids);
+    const who = ids && ids.aid ? av2bv(ids.aid) + '（cid ' + ids.cid + '）' : '（响应阶段读不到请求体）';
+    if (!entry) {
+        debugNotify(cfg, '② 收到播放响应，但没有对应片段', who + (expired ? ' · 记录已过期' : ' · 请求阶段没有记录'));
+        return done({});
     }
+    if (!entry.segments || !entry.segments.length) {
+        debugNotify(cfg, '② 收到播放响应', entry.bvid + ' 没有片段，不注入');
+        return done({});
+    }
+    const body = toBytes($response.body);
+    if (!body) {
+        debugNotify(cfg, '② 拿不到播放响应体', '请检查 binary-body-mode 设置');
+        return done({});
+    }
+    const newFields = injectAutoSkip(pbDecode(grpcUnframe(body)), entry.segments);
+    debugNotify(
+        cfg,
+        '② ' + entry.bvid + ' 已注入自动跳过',
+        entry.segments.map(s => `${fmtTime(s.start)} → ${fmtTime(s.end)}`).join('\n')
+    );
     done({ body: grpcFrame(pbEncode(newFields)) });
 }
 
@@ -1066,8 +1107,9 @@ function onResponse(cfg, url) {
 }
 
 (async () => {
+    let cfg = null;
     try {
-        const cfg = parseArgs(typeof $argument !== 'undefined' ? $argument : undefined);
+        cfg = parseArgs(typeof $argument !== 'undefined' ? $argument : undefined);
         DEBUG = cfg.debug;
         const url = (typeof $request !== 'undefined' && $request.url) || '';
         const isPlay = /playerunite\.v1\.Player\/PlayViewUnite/.test(url);
@@ -1075,6 +1117,10 @@ function onResponse(cfg, url) {
         else await (isPlay ? onPlayRequest(cfg) : onRequest(cfg));
     } catch (e) {
         log('脚本异常', String(e && e.stack ? e.stack : e));
+        if (cfg && cfg.debug) {
+            const url = (typeof $request !== 'undefined' && $request.url) || '';
+            notify('空降助手 · 调试', '脚本异常：' + url.replace(/^.*\//, ''), String(e && e.message ? e.message : e));
+        }
         done({});
     }
 })();
