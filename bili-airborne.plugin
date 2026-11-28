@@ -1,13 +1,12 @@
 #!name=空降助手 · 魔改版
-#!desc=接入 BilibiliSponsorBlock（bsbsb.top）社区片段：哈希前缀查询保护隐私，多类别可选，本地缓存，推送片段时间表，并在进度条上标出可点击跳转的片段。使用前请把 Sparkle 等插件自带的「空降助手」关掉。
+#!desc=接入 BilibiliSponsorBlock（bsbsb.top）社区片段：哈希前缀查询保护隐私，多类别可选，本地缓存，在进度条上标出可点击跳转的片段；9.17 以前的版本可自动跳过。使用前请把 Sparkle 等插件自带的「空降助手」关掉。
 #!author=魔改自 kokoryh/Sparkle 的思路
-#!version=1.3.2
+#!version=1.4.0
 #!system=iOS
 
 [Argument]
 sbCategories = input,"sponsor|selfpromo|interaction|intro|outro",tag=跳过类别,desc=用 | 分隔。可选：sponsor 恰饭、selfpromo 自我推广、exclusive_access 品牌合作、interaction 三连提示、intro 片头、outro 片尾、preview 回顾/预告、filler 离题闲聊、music_offtopic 非音乐部分
 sbMinDuration = input,"3",tag=最短片段（秒）,desc=短于这个秒数的片段不处理，0 表示不过滤
-sbNotify = switch,true,tag=推送通知,desc=打开视频时，用通知列出各片段的起止时间（同一视频 10 分钟内只推一次）
 sbMarker = switch,true,tag=进度条标记,desc=在进度条看点里标出片段，点击片段后面的「正片」即可跳过
 sbServer = input,"https://www.bsbsb.top",tag=服务器地址,desc=任何兼容 SponsorBlock API 的实例，不要带 /api
 sbCacheTTL = input,"60",tag=缓存时长（分钟）,desc=同一视频在这段时间内不重复查询，0 表示不缓存
@@ -19,13 +18,13 @@ sbPolicy = input,"DIRECT",tag=查询策略,desc=访问 bsbsb.top 所用的策略
 DOMAIN-SUFFIX,bsbsb.top,{sbPolicy}
 
 [Script]
-http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·查询, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·查询, argument=[{sbCategories},{sbMinDuration},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
-http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·标记, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.(?:view|viewunite)\.v1\.View\/ViewProgress$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·标记, argument=[{sbCategories},{sbMinDuration},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
-http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.community\.service\.dm\.v1\.DM\/DmSegMobile$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·弹幕查询, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+http-request ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.community\.service\.dm\.v1\.DM\/DmSegMobile$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·弹幕查询, argument=[{sbCategories},{sbMinDuration},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
-http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.community\.service\.dm\.v1\.DM\/DmSegMobile$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·空降弹幕, argument=[{sbCategories},{sbMinDuration},{sbNotify},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
+http-response ^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.community\.service\.dm\.v1\.DM\/DmSegMobile$ script-path=https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.js, requires-body=true, binary-body-mode=true, timeout=10, tag=空降助手·空降弹幕, argument=[{sbCategories},{sbMinDuration},{sbMarker},{sbServer},{sbCacheTTL},{sbDebug},{sbAutoSkip}]
 
 [MITM]
 hostname = grpc.biliapi.net, app.bilibili.com, -raw.githubusercontent.com

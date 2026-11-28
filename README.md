@@ -8,18 +8,17 @@
 - 可选类别：sponsor、selfpromo、exclusive_access、interaction、intro、outro、preview、filler、music_offtopic
 - 最短片段时长过滤、只取当前分 P、重叠片段合并
 - 本地缓存（默认 60 分钟）
-- 推送通知列出片段起止时间（同一视频 10 分钟内只推一次）
 - 在进度条看点（VideoPoint）里标出片段；原有看点会被切分保留
 - 可自定义服务器地址和查询策略，调试模式会推送失败原因
 - 9.17.0 以前的客户端：自动跳过（替换 Chronos 包 + 空降弹幕）
 
-9.17.0 及以后的客户端会校验 Chronos 包签名，无法自动跳过，只能通过通知和进度条标记手动跳转。
+9.17.0 及以后的客户端会校验 Chronos 包签名，无法自动跳过，只能通过进度条标记手动跳转。
 
 ## 工作方式
 
 | 阶段 | 接口 | 做什么 |
 | --- | --- | --- |
-| http-request | `bilibili.app.{view,viewunite}.v1.View/ViewProgress` | 解析 aid/cid → 转成 BV 号 → 哈希前缀查询 → 缓存 → 通知，片段写入 `$persistentStore` |
+| http-request | `bilibili.app.{view,viewunite}.v1.View/ViewProgress` | 解析 aid/cid → 转成 BV 号 → 哈希前缀查询 → 缓存，片段写入 `$persistentStore` |
 | http-response | 同上 | 读取刚才的片段，写入 `ViewProgressReply` 的看点 |
 
 | http-response | `ViewProgress`（仅 9.17 以前） | 把 `chronos` 换成 kokoryh/chronos 中改过的包并去掉签名 |

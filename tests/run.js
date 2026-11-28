@@ -72,15 +72,15 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   console.log('✓ SHA-256 / AV→BV / inflate');
 
   // 参数解析
-  const p1 = run(`parseArgs("[sponsor|intro, 5, false, true, https://example.com/api/, 0, true]")`);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify([p1.categories, p1.minDuration, p1.notify, p1.marker, p1.server, p1.cacheTTL, p1.debug])),
-    [['sponsor', 'intro'], 5, false, true, 'https://example.com', 0, true]);
-  const p2 = run(`parseArgs(["sponsor,outro", "{sbMinDuration}", "true", "#", "", "30", "false"])`);
+  const p1 = run(`parseArgs("[sponsor|intro, 5, true, https://example.com/api/, 0, true]")`);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify([p1.categories, p1.minDuration, p1.marker, p1.server, p1.cacheTTL, p1.debug])),
+    [['sponsor', 'intro'], 5, true, 'https://example.com', 0, true]);
+  const p2 = run(`parseArgs(["sponsor,outro", "{sbMinDuration}", "#", "", "30", "false"])`);
   assert.deepStrictEqual(JSON.parse(JSON.stringify([p2.categories, p2.minDuration, p2.marker, p2.server])), [['sponsor', 'outro'], 3, false, 'https://www.bsbsb.top']);
   const p3 = run('parseArgs(undefined)');
   assert.deepStrictEqual(JSON.parse(JSON.stringify(p3.categories)), ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
   assert.strictEqual(p3.autoSkip, true);
-  assert.strictEqual(run(`parseArgs("[sponsor, 3, true, true, https://www.bsbsb.top, 60, false, false]")`).autoSkip, false);
+  assert.strictEqual(run(`parseArgs("[sponsor, 3, true, https://www.bsbsb.top, 60, false, false]")`).autoSkip, false);
   console.log('✓ 参数解析');
 
   // ---- 2. 集成：请求阶段
@@ -101,27 +101,26 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   ]);
   const http = (opts, cb) => { httpCalls++; lastUrl = opts.url;
     assert.ok(!opts.url.includes(bvid), '不应发送明文 BV 号');
-    assert.strictEqual(opts.headers['x-ext-version'], '1.3.2');
+    assert.strictEqual(opts.headers['x-ext-version'], '1.4.0');
     setTimeout(() => cb(null, { status: 200 }, apiResp), 5); };
   const store = {};
   const reqMsg = Buffer.concat([fV(1, aid), fV(2, cid)]);
-  const argument = '[sponsor|selfpromo|intro|outro, 3, true, true, https://www.bsbsb.top, 60, false]';
+  const argument = '[sponsor|selfpromo|intro|outro, 3, true, https://www.bsbsb.top, 60, false]';
   const viewUniteUrl = 'https://grpc.biliapi.net/bilibili.app.viewunite.v1.View/ViewProgress';
 
   const r1 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, true), argument, store, httpHandler: http });
   assert.strictEqual(JSON.stringify(r1.doneVal), "{}");
   assert.ok(lastUrl.startsWith(`https://www.bsbsb.top/api/skipSegments/${prefix}?categories=`), lastUrl);
-  assert.strictEqual(r1.notes.length, 1);
-  console.log('  通知：', r1.notes[0].s, '\n   ', r1.notes[0].b.replace(/\n/g, '\n    '));
+  assert.strictEqual(r1.notes.length, 0, '不再推送片段通知');
   const pending = JSON.parse(store.bili_airborne_pending_v1);
   assert.deepStrictEqual(pending.segments.map(s => [s.start, s.end, s.categories.join('+')]),
     [[0, 12, 'intro'], [80.2, 140, 'sponsor+selfpromo'], [580, 600.4, 'outro']]);
   assert.strictEqual(pending.duration, 600);
 
-  // 第二次：命中缓存，不发请求，不重复通知
+  // 第二次：命中缓存，不发请求
   const r1b = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument, store, httpHandler: http });
   assert.strictEqual(httpCalls, 1); assert.strictEqual(r1b.notes.length, 0);
-  console.log('✓ 请求阶段（哈希前缀、过滤、合并、缓存、通知去重）');
+  console.log('✓ 请求阶段（哈希前缀、过滤、合并、缓存）');
 
   // ---- 3. 集成：响应阶段（viewunite，无原有看点，保留其它字段）
   const chronos = fB(2, Buffer.concat([fB(1, 'md5md5'), fB(2, 'https://x/y.zip')]));
@@ -163,16 +162,16 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   // ---- 6. 视频不匹配 / 标记关闭 / 服务器错误 / 无片段时 debug 通知
   const r5 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(Buffer.concat([fV(1, 123), fV(2, 4)]), false), respBody: frame(reply, false), argument, store, httpHandler: http });
   assert.strictEqual(JSON.stringify(r5.doneVal), "{}");
-  const r6 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(reply, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http });
+  const r6 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(reply, false), argument: argument.replace(', 3, true,', ', 3, false,'), store, httpHandler: http });
   assert.strictEqual(JSON.stringify(r6.doneVal), "{}");
   const store2 = {};
-  const r7 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, true, https://www.bsbsb.top, 60, true]', store: store2,
+  const r7 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, https://www.bsbsb.top, 60, true]', store: store2,
     httpHandler: (o, cb) => cb(null, { status: 502 }, 'bad gateway') });
   assert.strictEqual(JSON.stringify(r7.doneVal), "{}"); assert.ok(r7.notes[0].s.includes('查询失败'));
-  const r8 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, true, https://www.bsbsb.top, 60, true]', store: {},
+  const r8 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, https://www.bsbsb.top, 60, true]', store: {},
     httpHandler: (o, cb) => cb(null, { status: 404 }, 'Not Found') });
   assert.ok(r8.notes[0].s.includes('没有可跳过的片段'));
-  const r9 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, true, https://www.bsbsb.top, 60, true]', store: {},
+  const r9 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: frame(reqMsg, false), argument: '[sponsor, 3, true, https://www.bsbsb.top, 60, true]', store: {},
     httpHandler: (o, cb) => {} }); // 永不返回 → 超时
   assert.ok(r9.notes[0].b.includes('超时'));
   const r10 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: 'not-binary', argument: undefined, store: {}, httpHandler: http });
@@ -191,7 +190,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   assert.ok(decode(decode(decode(unframe(c1.doneVal.body))[0].v)[1].v).filter(f => f.no === 1).length === 5, '进度条标记仍写入');
   // 已知 md5 / hd2 变体
   const replyHd = Buffer.concat([fB(2, Buffer.concat([fB(1, '325e7073ffc6fb5263682fecdcd1058f'), fB(2, 'f')]))]);
-  const c2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyHd, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: { 'user-agent': 'bili-hd2/91601100' } });
+  const c2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyHd, false), argument: argument.replace(', 3, true,', ', 3, false,'), store, httpHandler: http, headers: { 'user-agent': 'bili-hd2/91601100' } });
   assert.strictEqual(chronosOf(c2.doneVal.body)[0], '932002070dc1b51241198a074d2279fc');
   // 新版或关闭开关：chronos 原样保留
   const orig = ['5bca6725b04c018358e69be749f0ee11', 'https://x/y.zip', true];
@@ -206,7 +205,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   const u2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyU, false), argument, store, httpHandler: http, headers: { 'user-agent': 'bili-hd2/91601100' } });
   assert.strictEqual(chronosOf(u2.doneVal.body)[0], 'e5a968f1a5055bbe5c12e67b100a6dcb');
   // 关闭进度条标记 + 新版：不改响应
-  const c5 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: newUA });
+  const c5 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argument.replace(', 3, true,', ', 3, false,'), store, httpHandler: http, headers: newUA });
   assert.strictEqual(JSON.stringify(c5.doneVal), '{}');
   console.log('✓ 旧版客户端：替换 Chronos');
 

@@ -1,22 +1,20 @@
 /*!
  * 空降助手 · Bili Airborne for Loon
  * 在哔哩哔哩 iOS 客户端中接入 BilibiliSponsorBlock（bsbsb.top）社区片段数据：
- *   - 请求阶段：拦截 ViewProgress，按 BV 号 SHA-256 前缀查询片段（不发送明文 BV 号），带本地缓存，可推送通知
+ *   - 请求阶段：拦截 ViewProgress，按 BV 号 SHA-256 前缀查询片段（不发送明文 BV 号），带本地缓存
  *   - 响应阶段：把片段写入进度条看点（VideoPoint），可点击跳转
  *   - 9.17 以前的客户端：替换 Chronos 包并在弹幕里插入「空降」弹幕，播放到片段时自动跳过
  * License: GPL-3.0（数据处理思路参考 kokoryh/Sparkle，GPL-3.0）
  */
 'use strict';
 
-const VERSION = '1.3.2';
+const VERSION = '1.4.0';
 const TAG = '[空降助手]';
 const STORE_CACHE = 'bili_airborne_cache_v1';
 const STORE_PENDING = 'bili_airborne_pending_v1';
-const STORE_NOTIFIED = 'bili_airborne_notified_v1';
 const STORE_PENDING_DM = 'bili_airborne_pending_dm_v1';
 const CACHE_MAX_ENTRIES = 120;
 const PENDING_MAX_AGE_MS = 20 * 1000;
-const NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;
 const HASH_PREFIX_LENGTH = 4;
 const HTTP_TIMEOUT_MS = 3000;
 
@@ -36,14 +34,13 @@ const CATEGORY_NAMES = {
 const DEFAULTS = {
     categories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro'],
     minDuration: 3,
-    notify: true,
     marker: true,
     server: 'https://www.bsbsb.top',
     cacheTTL: 60,
     debug: false,
     autoSkip: true,
 };
-const ARG_KEYS = ['categories', 'minDuration', 'notify', 'marker', 'server', 'cacheTTL', 'debug', 'autoSkip'];
+const ARG_KEYS = ['categories', 'minDuration', 'marker', 'server', 'cacheTTL', 'debug', 'autoSkip'];
 
 /* ------------------------------------------------------------------ */
 /* 运行环境                                                             */
@@ -176,7 +173,6 @@ function parseArgs(raw) {
     return {
         categories,
         minDuration: toNumber(vals.minDuration, DEFAULTS.minDuration, 0, 3600),
-        notify: toBool(vals.notify, DEFAULTS.notify),
         marker: toBool(vals.marker, DEFAULTS.marker),
         server,
         cacheTTL: toNumber(vals.cacheTTL, DEFAULTS.cacheTTL, 0, 7 * 24 * 60),
@@ -689,14 +685,6 @@ function labelOf(seg) {
     return seg.categories.map(c => CATEGORY_NAMES[c] || c).join('/');
 }
 
-function fmtTime(sec) {
-    sec = Math.max(0, Math.round(sec));
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    const mm = (h ? String(m).padStart(2, '0') : String(m).padStart(2, '0'));
-    return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
-}
 
 /* ------------------------------------------------------------------ */
 /* 进度条看点（VideoPoint）                                              */
@@ -1003,20 +991,6 @@ async function onRequest(cfg) {
         return done({});
     }
 
-    if (cfg.notify) {
-        const key = bvid + ':' + cid;
-        const notified = readJSON(STORE_NOTIFIED, {});
-        const now = Date.now();
-        if (!notified[key] || now - notified[key].t > NOTIFY_COOLDOWN_MS) {
-            const lines = result.segments.map(
-                s => `${labelOf(s)}  ${fmtTime(s.start)} → ${fmtTime(s.end)}（${Math.round(s.end - s.start)} 秒）`
-            );
-            const total = result.segments.reduce((n, s) => n + (s.end - s.start), 0);
-            notify('空降助手', `${bvid} · ${result.segments.length} 段 · 共 ${Math.round(total)} 秒`, lines.join('\n'));
-            notified[key] = { t: now };
-            writeJSON(STORE_NOTIFIED, pruneMap(notified, 100));
-        }
-    }
     done({});
 }
 
