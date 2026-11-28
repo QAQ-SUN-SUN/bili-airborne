@@ -101,7 +101,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   ]);
   const http = (opts, cb) => { httpCalls++; lastUrl = opts.url;
     assert.ok(!opts.url.includes(bvid), '不应发送明文 BV 号');
-    assert.strictEqual(opts.headers['x-ext-version'], '1.3.0');
+    assert.strictEqual(opts.headers['x-ext-version'], '1.3.1');
     setTimeout(() => cb(null, { status: 200 }, apiResp), 5); };
   const store = {};
   const reqMsg = Buffer.concat([fV(1, aid), fV(2, cid)]);
@@ -183,7 +183,8 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   const oldUA = { 'User-Agent': 'bili-universal/91601100 os/ios model/iPhone 16 mobi_app/iphone build/91601100' };
   const newUA = { 'user-agent': 'bili-universal/92101100 os/ios' };
   const chronosOf = buf => { const d = decode(decode(unframe(buf)).find(f => f.no === 2).v); const g = n => d.find(f => f.no === n); return [Buffer.from(g(1).v).toString(), Buffer.from(g(2).v).toString(), !!g(3)]; };
-  const replyC = Buffer.concat([fB(1, otherGuide), fB(2, Buffer.concat([fB(1, 'unknown-md5'), fB(2, 'https://x/y.zip'), fB(3, 'sig')])), fB(4, 'dm-bytes')]);
+  const replyC = Buffer.concat([fB(1, otherGuide), fB(2, Buffer.concat([fB(1, '5bca6725b04c018358e69be749f0ee11'), fB(2, 'https://x/y.zip'), fB(3, 'sig')])), fB(4, 'dm-bytes')]);
+  const replyU = Buffer.concat([fB(1, otherGuide), fB(2, Buffer.concat([fB(1, 'unknown-md5'), fB(2, 'https://x/y.zip'), fB(3, 'sig')])), fB(4, 'dm-bytes')]);
   // 旧版：替换 chronos，同时照常写进度条
   const c1 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store, httpHandler: http, headers: oldUA });
   assert.deepStrictEqual(chronosOf(c1.doneVal.body), ['106d21a147f49e9d4ef86e2e8523474f', 'https://raw.githubusercontent.com/kokoryh/chronos/refs/heads/master/106d21a147f49e9d4ef86e2e8523474f.zip', false]);
@@ -193,11 +194,19 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
   const c2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyHd, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: { 'user-agent': 'bili-hd2/91601100' } });
   assert.strictEqual(chronosOf(c2.doneVal.body)[0], '932002070dc1b51241198a074d2279fc');
   // 新版或关闭开关：chronos 原样保留
+  const orig = ['5bca6725b04c018358e69be749f0ee11', 'https://x/y.zip', true];
   const c3 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store, httpHandler: http, headers: newUA });
-  assert.deepStrictEqual(chronosOf(c3.doneVal.body), ['unknown-md5', 'https://x/y.zip', true]);
+  assert.deepStrictEqual(chronosOf(c3.doneVal.body), orig);
   const argNoSkip = argument.replace(/\]$/, ', false]');
   const c4 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argNoSkip, store, httpHandler: http, headers: oldUA });
-  assert.deepStrictEqual(chronosOf(c4.doneVal.body), ['unknown-md5', 'https://x/y.zip', true]);
+  assert.deepStrictEqual(chronosOf(c4.doneVal.body), orig);
+  // 旧版但原版 md5 不认识：不替换（标记照常），调试模式推送 md5，10 分钟内不重复
+  const argDbg = argument.replace(', 60, false]', ', 60, true]');
+  const u1 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyU, false), argument: argDbg, store, httpHandler: http, headers: oldUA });
+  assert.deepStrictEqual(chronosOf(u1.doneVal.body), ['unknown-md5', 'https://x/y.zip', true]);
+  assert.ok(u1.notes.some(n => n.s.includes('Chronos 版本未知') && n.b.includes('unknown-md5') && n.b.includes('91601100')), JSON.stringify(u1.notes));
+  const u2 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyU, false), argument: argDbg.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: oldUA });
+  assert.strictEqual(JSON.stringify(u2.doneVal), '{}'); assert.strictEqual(u2.notes.length, 0);
   // 关闭进度条标记 + 新版：不改响应
   const c5 = await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument: argument.replace(', true, true,', ', true, false,'), store, httpHandler: http, headers: newUA });
   assert.strictEqual(JSON.stringify(c5.doneVal), '{}');
@@ -205,6 +214,8 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
 
   const dmUrl = 'https://grpc.biliapi.net/bilibili.community.service.dm.v1.DM/DmSegMobile';
   const dmReq = seg => Buffer.concat([fV(1, aid), fV(2, cid), fV(3, 1), fV(4, seg)]);
+  // 先让 Chronos 替换成功一次（上面的未知 md5 用例把状态置为未替换）
+  await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store, httpHandler: http, headers: oldUA });
   const callsDm = httpCalls;
   const e1 = await makeEnv({ phase: 'request', url: dmUrl, reqBody: frame(dmReq(1), true), argument, store, httpHandler: http, headers: oldUA });
   assert.strictEqual(JSON.stringify(e1.doneVal), '{}'); assert.strictEqual(httpCalls, callsDm, '命中缓存');
@@ -223,6 +234,15 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler, 
     const r = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(req, false), respBody: frame(realDm, false), argument: arg, store, httpHandler: http, headers: hdr });
     assert.strictEqual(JSON.stringify(r.doneVal), '{}');
   }
+  // Chronos 未替换（未知 md5）时不插入空降弹幕
+  const storeU = { ...store };
+  await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyU, false), argument, store: storeU, httpHandler: http, headers: oldUA });
+  assert.strictEqual(JSON.parse(storeU.bili_airborne_chronos_v1).ok, false);
+  const e6 = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(dmReq(1), false), respBody: frame(realDm, false), argument, store: storeU, httpHandler: http, headers: oldUA });
+  assert.strictEqual(JSON.stringify(e6.doneVal), '{}');
+  await makeEnv({ phase: 'response', url: viewUniteUrl, reqBody: frame(reqMsg, false), respBody: frame(replyC, false), argument, store: storeU, httpHandler: http, headers: oldUA });
+  const e7 = await makeEnv({ phase: 'response', url: dmUrl, reqBody: frame(dmReq(1), false), respBody: frame(realDm, false), argument, store: storeU, httpHandler: http, headers: oldUA });
+  assert.ok(e7.doneVal.body, '替换成功后恢复插入');
   const e5 = await makeEnv({ phase: 'request', url: dmUrl, reqBody: frame(dmReq(1), false), argument, store: {}, httpHandler: () => { throw new Error('新版不应查询'); }, headers: newUA });
   assert.strictEqual(JSON.stringify(e5.doneVal), '{}');
   console.log('✓ 旧版客户端：空降弹幕');
