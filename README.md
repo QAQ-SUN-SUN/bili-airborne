@@ -31,8 +31,14 @@ gRPC 帧支持 gzip、zlib 和 raw deflate 解压，写回时不压缩（flag=0�
 
 ## 安装
 
-1. 用 Loon 能访问到的地址托管 `bili-airborne.js`（公开仓库或 Gist 的 Raw 链接；也可以用 Loon 本地脚本）。
-2. 把 `bili-airborne.plugin` 里两处 `script-path` 改成这个地址。
+1. 在 Loon 里添加插件，地址填：
+
+   ```
+   https://raw.githubusercontent.com/QAQ-SUN-SUN/bili-airborne/main/bili-airborne.plugin
+   ```
+
+   插件里的 `script-path` 已指向本仓库的 `bili-airborne.js`，推送到 main 后 Loon 更新插件即可拿到新版。
+2. 确认 Loon 已开启 MITM 并信任证书。
 3. 关掉其他插件（例如 Sparkle）自带的空降助手。
 4. 第一次使用时打开「调试模式」，确认请求有被拦截到。
 
