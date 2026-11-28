@@ -79,9 +79,6 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   assert.deepStrictEqual(JSON.parse(JSON.stringify([p2.categories, p2.minDuration, p2.marker, p2.server])), [['sponsor', 'outro'], 3, false, 'https://www.bsbsb.top']);
   const p3 = run('parseArgs(undefined)');
   assert.deepStrictEqual(JSON.parse(JSON.stringify(p3.categories)), ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
-  assert.strictEqual(p3.autoSkip, false);
-  assert.strictEqual(run(`parseArgs("[sponsor, 3, true, true, https://www.bsbsb.top, 60, false, true]")`).autoSkip, true);
-  assert.strictEqual(run(`parseArgs(["sponsor", "3", "true", "true", "", "60", "false", "{sbAutoSkip}"])`).autoSkip, false);
   console.log('✓ 参数解析');
 
   // ---- 2. 集成：请求阶段
@@ -102,7 +99,7 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   ]);
   const http = (opts, cb) => { httpCalls++; lastUrl = opts.url;
     assert.ok(!opts.url.includes(bvid), '不应发送明文 BV 号');
-    assert.strictEqual(opts.headers['x-ext-version'], '1.1.1');
+    assert.strictEqual(opts.headers['x-ext-version'], '1.2.0');
     setTimeout(() => cb(null, { status: 200 }, apiResp), 5); };
   const store = {};
   const reqMsg = Buffer.concat([fV(1, aid), fV(2, cid)]);
@@ -179,92 +176,5 @@ function makeEnv({ phase, url, reqBody, respBody, argument, store, httpHandler }
   const r10 = await makeEnv({ phase: 'request', url: viewUniteUrl, reqBody: 'not-binary', argument: undefined, store: {}, httpHandler: http });
   assert.strictEqual(JSON.stringify(r10.doneVal), "{}");
   console.log('✓ 异常路径（不匹配、关闭标记、5xx、404、超时、非二进制体）');
-
-  // ---- 7. 实验：自动跳过（PlayViewUnite）
-  const playUrl = 'https://grpc.biliapi.net/bilibili.app.playerunite.v1.Player/PlayViewUnite';
-  const playReq = Buffer.concat([fB(1, Buffer.concat([fV(1, aid), fV(2, cid)])), fB(5, bvid)]);
-  const argAuto = argument.replace(/\]$/, ', true]');
-  const callsBefore = httpCalls;
-  // 开关关闭：什么都不做
-  const s0 = {};
-  const a0 = await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(playReq, false), argument, store: s0, httpHandler: http });
-  assert.strictEqual(JSON.stringify(a0.doneVal), '{}'); assert.strictEqual(s0.bili_airborne_pending_play_v1, undefined);
-  const a0r = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: frame(Buffer.from([0x4a, 0]), false), argument, store, httpHandler: http });
-  assert.strictEqual(JSON.stringify(a0r.doneVal), '{}');
-  // 请求阶段：命中缓存，写入 pending，不推送通知
-  const a1 = await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(playReq, true), argument: argAuto, store, httpHandler: http });
-  assert.strictEqual(httpCalls, callsBefore); assert.strictEqual(a1.notes.length, 0);
-  assert.deepStrictEqual(JSON.parse(store.bili_airborne_pending_play_v1)[aid + '|' + cid].segments.map(s => [s.start, s.end]), [[0, 12], [80.2, 140], [580, 600.4]]);
-  // 预加载其它视频（没有片段）不会覆盖当前视频
-  const preloadReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 999999), fV(2, 1)]))]);
-  await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(preloadReq, false), argument: argAuto, store,
-    httpHandler: (o, cb) => cb(null, { status: 404 }, 'Not Found') });
-  assert.strictEqual(Object.keys(JSON.parse(store.bili_airborne_pending_play_v1)).length, 2);
-  // 响应阶段
-  const mapEntry = (k, conf) => fB(1, Buffer.concat([fV(1, k), fB(2, conf)]));
-  const streamInfo = Buffer.concat([fV(1, 80), fV(6, 1)]);
-  const vodInfo = Buffer.concat([fB(5, Buffer.concat([fB(1, streamInfo), fB(2, 'dash-video')])), fB(6, 'dash-audio')]);
-  const arcConf = Buffer.concat([mapEntry(9, fV(1, 1)), mapEntry(33, fV(2, 1))]);
-  const playArc = Buffer.concat([fV(1, 1), fV(2, aid), fV(3, cid)]);
-  const playReply = Buffer.concat([fB(1, vodInfo), fB(2, arcConf), fB(6, playArc), fB(9, 'view-info')]);
-  const a2 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: frame(playReply, true), argument: argAuto, store, httpHandler: http });
-  const po = decode(unframe(a2.doneVal.body));
-  const get = (fs, n) => fs.find(f => f.no === n);
-  assert.deepStrictEqual(po.map(f => f.no), [1, 2, 6, 9, 5]);
-  assert.strictEqual(Buffer.from(get(po, 9).v).toString(), 'view-info');
-  // need_vip 去掉，其它保留
-  const vo = decode(get(po, 1).v);
-  const st = decode(get(vo, 5).v);
-  assert.deepStrictEqual(decode(get(st, 1).v).map(f => [f.no, f.v]), [[1, 80]]);
-  assert.strictEqual(Buffer.from(get(st, 2).v).toString(), 'dash-video');
-  assert.strictEqual(Buffer.from(get(vo, 6).v).toString(), 'dash-audio');
-  // arc_confs：9 保留，33 打开，31/32 关闭
-  const confs = Object.fromEntries(decode(get(po, 2).v).map(e => { const d = decode(e.v); return [get(d, 1).v, decode(get(d, 2).v).map(f => [f.no, f.v])]; }));
-  assert.deepStrictEqual(confs, { 9: [[1, 1]], 33: [[1, 1]], 31: [[2, 1]], 32: [[2, 1]] });
-  // play_arc.video_type → PGC
-  assert.deepStrictEqual(decode(get(po, 6).v).map(f => [f.no, f.v]), [[1, 2], [2, aid], [3, cid]]);
-  // supplement：PGCAnyModel
-  const any = decode(get(po, 5).v);
-  assert.strictEqual(Buffer.from(get(any, 1).v).toString(), 'type.googleapis.com/bilibili.app.playerunite.pgcanymodel.PGCAnyModel');
-  const pgc = decode(get(any, 2).v);
-  const biz = decode(get(pgc, 3).v);
-  const clips = biz.filter(f => f.no === 6).map(f => { const d = decode(f.v); return [get(d, 2).v, get(d, 3).v, get(d, 4).v, Buffer.from(get(d, 5).v).toString()]; });
-  console.log('  自动跳过：', JSON.stringify(clips));
-  assert.deepStrictEqual(clips, [[0, 12, 1, '已跳过片头'], [80, 140, 1, '已跳过恰饭/自我推广'], [580, 601, 1, '已跳过片尾']]);
-  assert.strictEqual(get(biz, 16).v, 1);
-  const ep = decode(get(biz, 18).v);
-  assert.deepStrictEqual([get(ep, 1).v, get(ep, 2).v, get(ep, 3).v], [1231523, 27730904912, 113740078909891]);
-  const wp = decode(get(decode(get(biz, 20).v), 3).v);
-  assert.strictEqual(Buffer.from(get(wp, 2).v).toString(), 'OP');
-  assert.deepStrictEqual(decode(get(pgc, 6).v).map(f => [f.no, f.v]), [[1, 1]]);
-  assert.strictEqual(a2.notes.length, 0);
-  // 调试模式推送注入结果
-  const a3 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: frame(playReply, false), argument: argAuto.replace(', false, true]', ', true, true]'), store, httpHandler: http });
-  assert.ok(a3.notes[0].s.includes('已注入自动跳过'), JSON.stringify(a3.notes));
-  // 调试模式：请求阶段、找不到记录、没有片段都有推送
-  const argAutoDbg = argAuto.replace(', false, true]', ', true, true]');
-  const d1 = await makeEnv({ phase: 'request', url: playUrl, reqBody: frame(playReq, false), argument: argAutoDbg, store, httpHandler: http });
-  assert.ok(d1.notes[0].s.includes('拦截到播放请求') && d1.notes[0].b.includes(bvid) && d1.notes[0].b.includes('3 段'), JSON.stringify(d1.notes));
-  const unknownReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 5555), fV(2, 6)]))]);
-  const d2 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(unknownReq, false), respBody: frame(playReply, false), argument: argAutoDbg, store, httpHandler: http });
-  assert.strictEqual(JSON.stringify(d2.doneVal), '{}'); assert.ok(d2.notes[0].s.includes('没有对应片段'), JSON.stringify(d2.notes));
-  const d3 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(preloadReq, false), respBody: frame(playReply, false), argument: argAutoDbg, store, httpHandler: http });
-  assert.strictEqual(JSON.stringify(d3.doneVal), '{}'); assert.ok(d3.notes[0].b.includes('没有片段'), JSON.stringify(d3.notes));
-  // 响应阶段读不到请求体时用最近一条记录（这里是当前视频，d1 刚刷新过）
-  const d4 = await makeEnv({ phase: 'response', url: playUrl, reqBody: null, respBody: frame(playReply, false), argument: argAuto, store, httpHandler: http });
-  assert.ok(d4.doneVal.body, '无请求体时应按最近记录注入');
-  // 脚本异常时调试推送
-  const d5 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: new Uint8Array([0, 0, 0, 0, 9, 1]), argument: argAutoDbg, store, httpHandler: http });
-  assert.strictEqual(JSON.stringify(d5.doneVal), '{}'); assert.ok(d5.notes.some(n => n.s.includes('脚本异常')), JSON.stringify(d5.notes));
-  // 视频不一致 / 空响应
-  const otherReq = Buffer.concat([fB(1, Buffer.concat([fV(1, 123), fV(2, 4)]))]);
-  const a4 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(otherReq, false), respBody: frame(playReply, false), argument: argAuto, store, httpHandler: http });
-  assert.strictEqual(JSON.stringify(a4.doneVal), '{}');
-  const a5 = await makeEnv({ phase: 'response', url: playUrl, reqBody: frame(playReq, false), respBody: frame(Buffer.alloc(0), false), argument: argAuto, store, httpHandler: http });
-  const po5 = decode(unframe(a5.doneVal.body));
-  assert.deepStrictEqual(po5.map(f => f.no), [2, 5]);
-  // ViewProgress 与 PlayViewUnite 的 pending 互不干扰
-  assert.ok(store.bili_airborne_pending_v1 && store.bili_airborne_pending_play_v1);
-  console.log('✓ 实验：自动跳过（PlayViewUnite）');
   console.log('\n全部通过');
 })().catch(e => { console.error('✗', e); process.exit(1); });

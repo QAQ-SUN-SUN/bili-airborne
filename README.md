@@ -12,7 +12,7 @@
 - 在进度条看点（VideoPoint）里标出片段；原有看点会被切分保留
 - 可自定义服务器地址和查询策略，调试模式会推送失败原因
 
-新版客户端（9.17 及以后）不能再用弹幕 + Chronos 的方式自动跳过，默认只能通过通知和进度条标记手动跳转。插件提供一个默认关闭的实验开关，尝试借用番剧的「跳过片头片尾」实现自动跳过，见下文。
+新版客户端（9.17 及以后）无法自动跳过，只能通过通知和进度条标记手动跳转。
 
 ## 工作方式
 
@@ -21,9 +21,6 @@
 | http-request | `bilibili.app.{view,viewunite}.v1.View/ViewProgress` | 解析 aid/cid → 转成 BV 号 → 哈希前缀查询 → 缓存 → 通知，片段写入 `$persistentStore` |
 | http-response | 同上 | 读取刚才的片段，写入 `ViewProgressReply` 的看点 |
 
-| http-request | `bilibili.app.playerunite.v1.Player/PlayViewUnite` | 仅在打开「实验：自动跳过」时：同样查询片段，写入另一份 `$persistentStore` |
-| http-response | 同上 | 把片段写成番剧的跳过片头片尾数据 |
-
 协议字段：
 
 - viewunite：`ViewProgressReply.video_guide(1) → VideoGuide.video_point(2) → VideoViewPoint{points(1), point_permanent(3)}`
@@ -31,22 +28,6 @@
 - `VideoPoint{type(1), from(2), to(3), content(4), cover(5)}`，单位是秒
 
 gRPC 帧支持 gzip、zlib 和 raw deflate 解压，写回时不压缩（flag=0）。protobuf 里没改动的字段按原始字节回写。
-
-## 实验：自动跳过
-
-9.17 起 App 会校验 Chronos 包的 RSA 签名，旧版「特殊弹幕 + 改过的 Chronos 包」的自动跳过失效。这个开关改用番剧自带的「跳过片头片尾」：
-
-- `PlayViewUniteReply.supplement` 写入 `PGCAnyModel`，其中 `business.clip_info` 每段一个 `ClipInfo{start, end, clip_type=OP, toast_text}`
-- `play_arc_conf` 打开 `SKIPOPED(33)`，关闭「一起看」`FREYAENTER(31)`、`FREYAFULLENTER(32)`
-- `play_arc.video_type` 改为 PGC，去掉各清晰度的 `need_vip`，`episode_info` 使用占位番剧信息
-
-字段组合参考 [qingmeng1/bilijump-ai](https://github.com/qingmeng1/bilijump-ai) 的 Surge 模块，本插件尚未在真机验证。已知风险：
-
-- 视频被当成番剧播放，观看历史、续播、清晰度选择、充电专属视频的提示等可能异常
-- 中间的片段能否跳过取决于播放器是否只认开头结尾附近的 OP/ED
-- 需要在哔哩哔哩「设置 → 播放设置」里打开自动跳过片头片尾
-
-打开调试模式时，注入成功会推送「已注入自动跳过」。出现异常请关掉开关。
 
 ## 安装
 
